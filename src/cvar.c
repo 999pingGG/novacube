@@ -1,4 +1,5 @@
 #include <float.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -195,7 +196,7 @@ static bool nc__parse_int(nc_string_slice_t* slice, int* result) {
         return false;
     }
 
-    *result = 0;
+    unsigned magnitude = 0;
     int sign = 1;
     bool has_digit = false;
 
@@ -211,19 +212,19 @@ static bool nc__parse_int(nc_string_slice_t* slice, int* result) {
     while (slice->length && nc__is_digit(*slice->start)) {
         has_digit = true;
 
-        const int new_value = *result * 10;
-        if (new_value < *result) {
-            // Detect overflow.
+        unsigned digit = (unsigned)(*slice->start - '0');
+        unsigned limit = sign < 0 ? (unsigned)INT_MAX + 1 : (unsigned)INT_MAX;
+        if (magnitude > (limit - digit) / 10) {
+            // Detect overflow before arithmetic, including the asymmetric INT_MIN range.
             return false;
         }
 
-        *result = new_value;
-        *result += *slice->start - '0';
+        magnitude = magnitude * 10 + digit;
 
         nc__skip_char_slice(slice);
     }
 
-    *result *= sign;
+    *result = sign < 0 ? (magnitude == (unsigned)INT_MAX + 1 ? INT_MIN : -(int)magnitude) : (int)magnitude;
 
     return has_digit;
 }
@@ -496,11 +497,11 @@ static void nc__print_int(nc_string_builder_t* string_builder, int value) {
     buffer[sizeof(buffer) - 1] = '\0';
 
     bool positive = value >= 0;
-    value = positive ? value : -value;
+    int64_t magnitude = positive ? (int64_t)value : -(int64_t)value;
 
     int i;
-    for (i = sizeof(buffer) - 2; value; i--, value /= 10) {
-        buffer[i] = (value % 10) + '0';
+    for (i = sizeof(buffer) - 2; magnitude; i--, magnitude /= 10) {
+        buffer[i] = (char)((magnitude % 10) + '0');
     }
 
     if (!positive) {
@@ -618,19 +619,70 @@ static void nc__print_bool(nc_string_builder_t* string_builder, const bool value
     }
 }
 
-static void nc__write_configuration_value(
-    const nc__config_key_value_t* key_value,
-    nc_string_builder_t* string_builder
-) {
-#define X(type, name, _1, _2, _3, print_function, ...) \
-    if (nc_string_slice_equals_string(&key_value->key, #name)) { \
-        print_function(string_builder, nc_cvar_get_##name()); \
-        return; \
-    } else
-    NC_CVAR_TABLE(X) {
-        nc_string_builder_append(string_builder, key_value->value.start, key_value->value.length);
-    }
+enum {
+#define X(type, name, ...) NC__CVAR_##name,
+    NC_CVAR_TABLE(X)
 #undef X
+    NC__CVAR_COUNT
+};
+
+static const char* const nc__cvar_names[] = {
+#define X(type, name, ...) #name,
+    NC_CVAR_TABLE(X)
+#undef X
+};
+
+static int nc__find_cvar(const nc_string_slice_t* key) {
+    for (int i = 0; i < NC__CVAR_COUNT; i++) {
+        if (nc_string_slice_equals_string(key, nc__cvar_names[i])) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+static void nc__write_configuration_value(nc_string_builder_t* builder, int index, bool use_default) {
+    switch (index) {
+        NC_IGNORE_ALL_WARNINGS_BEGIN
+#define X(type, name, _1, _2, _3, print_function, _4, ...) \
+        case NC__CVAR_##name: { \
+            const type initial_value = { __VA_ARGS__ }; \
+            print_function(builder, use_default ? initial_value : nc__##name); \
+            break; \
+        }
+        NC_CVAR_TABLE(X)
+#undef X
+        NC_IGNORE_ALL_WARNINGS_END
+    }
+}
+
+static void nc__append_missing_settings(nc_string_builder_t* builder, const bool* seen) {
+    nc_string_builder_t current_value = { 0 }, default_value = { 0 };
+    for (int i = 0; i < NC__CVAR_COUNT; i++) {
+        if (seen[i]) {
+            continue;
+        }
+
+        // Compare the serialized values so rounding and alternate spellings don't expose hidden defaults.
+        nc_string_builder_clear(&current_value);
+        nc_string_builder_clear(&default_value);
+        nc__write_configuration_value(&current_value, i, false);
+        nc__write_configuration_value(&default_value, i, true);
+        if (strcmp(current_value.data, default_value.data) == 0) {
+            continue;
+        }
+
+        if (builder->length && builder->data[builder->length - 1] != '\n') {
+            nc_string_builder_append(builder, "\n", 1);
+        }
+        nc_string_builder_append(builder, nc__cvar_names[i], strlen(nc__cvar_names[i]));
+        nc_string_builder_append(builder, " = ", 3);
+        nc_string_builder_append(builder, current_value.data, current_value.length);
+        nc_string_builder_append(builder, "\n", 1);
+    }
+    nc_string_builder_fini(&current_value);
+    nc_string_builder_fini(&default_value);
 }
 
 static char* nc__configuration_load_file(char out_path[FILENAME_MAX]) {
@@ -669,16 +721,18 @@ bool nc_configuration_load(void) {
 
         nc__config_key_value_t key_value;
         while (nc__scan_configuration_line(&current_position, &key_value)) {
-#define NC__CONFIG_CASE(type, name, _1, _2, parse_function, ...) \
-    if (nc_string_slice_equals_string(&key_value.key, #name)) { \
-        type parsed_value; \
-        nc_string_slice_t value = key_value.value; \
-        if (parse_function(&value, &parsed_value)) { \
-            nc__##name = parsed_value; \
-        } \
-    } else
-            NC_CVAR_TABLE(NC__CONFIG_CASE);
-#undef NC__CONFIG_CASE
+            switch (nc__find_cvar(&key_value.key)) {
+#define X(type, name, _1, _2, parse_function, ...) \
+                case NC__CVAR_##name: { \
+                    type parsed_value; \
+                    if (parse_function(&key_value.value, &parsed_value)) { \
+                        nc__##name = parsed_value; \
+                    } \
+                    break; \
+                }
+                NC_CVAR_TABLE(X)
+#undef X
+            }
         }
 
         SDL_free(file_contents);
@@ -727,12 +781,19 @@ bool nc_configuration_save(void) {
     nc_string_builder_init(&string_builder);
 
     nc__config_key_value_t key_value;
+    bool seen[NC__CVAR_COUNT] = { false };
     while (nc__scan_configuration_line(&current_position, &key_value)) {
+        const int index = nc__find_cvar(&key_value.key);
+        if (index < 0) {
+            continue;
+        }
+
+        seen[index] = true;
         nc_string_builder_append(
                 &string_builder,
                 next_unmodified_position,
                 key_value.value.start - next_unmodified_position);
-        nc__write_configuration_value(&key_value, &string_builder);
+        nc__write_configuration_value(&string_builder, index, false);
 
         nc__right_trim_slice(&key_value.value);
         next_unmodified_position = key_value.value.start + key_value.value.length;
@@ -740,7 +801,8 @@ bool nc_configuration_save(void) {
 
     nc_string_builder_append(&string_builder, next_unmodified_position, strlen(next_unmodified_position));
 
-    // TODO: Add the configurations that aren't in the file if they're currently different from the default.
+    // Persist changed missing keys without exposing every hidden default or accumulating blank lines.
+    nc__append_missing_settings(&string_builder, seen);
 
     const bool sdl_result = SDL_SaveFile(path, string_builder.data, string_builder.length);
     NC_CHECK_SDL_RESULT(sdl_result);
