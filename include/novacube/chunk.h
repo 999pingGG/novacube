@@ -27,12 +27,6 @@
         } while (false)
 
 bool nc_block_offset_coords(vkm_ivec3 coords, vkm_bvec3 offset, vkm_ivec3* result);
-bool nc_chunk_offset_block_index(
-        const vkm_ivec3* chunk_coords,
-        uint16_t index,
-        vkm_bvec3 offset,
-        vkm_ivec3* result_chunk_coords,
-        uint16_t* result_index);
 
 #define NC_MIN_CHUNK_COORD (INT32_MIN / NC_CHUNK_SIZE)
 #define NC_MAX_CHUNK_COORD (INT32_MAX / NC_CHUNK_SIZE)
@@ -45,7 +39,16 @@ bool nc_chunk_offset_block_index(
 
 typedef uint8_t nc_chunk_flags_t;
 enum {
+    // The chunk's CPU/GPU mesh no longer matches its blocks, light, or loaded neighbors, and the terrain's mesh_queue
+    // contains one rebuild ticket for its coordinates. Repeated invalidations do not add tickets. The bit is cleared
+    // immediately before that ticket is rebuilt; a duplicate ticket left by unloading/reloading the same coordinates
+    // is ignored. Losing a neighbor doesn't count: the mesh stays as it was until something else rebuilds it.
     NC_CHUNK_MESH_PENDING_BIT = 1 << 0,
+    // The mesh is out of date too, but its ticket was dropped because some neighbor is still on its way, and its
+    // arrival would only force another rebuild. Never set together with NC_CHUNK_MESH_PENDING_BIT. The chunk gets a new
+    // ticket when any neighbor loads, and when the streaming area changes, since the missing neighbors may not be
+    // coming anymore.
+    NC_CHUNK_MESH_DEFERRED_BIT = 1 << 1,
 };
 
 typedef struct nc_chunk_t {
@@ -53,8 +56,8 @@ typedef struct nc_chunk_t {
     uint16_t blocks[NC_BLOCKS_PER_CHUNK];
     // Low nibble: block light. High nibble: sky light.
     uint8_t light_levels[NC_BLOCKS_PER_CHUNK];
-    // Owned by terrain lighting. Kept opaque here to avoid leaking its private queue-bitset implementation.
-    void* queued_light_nodes[2];
+    // Loaded chunks around this one, indexed by [x + 1][y + 1][z + 1]; NULL if unloaded. The middle one is this chunk.
+    struct nc_chunk_t* neighbors[3][3][3];
     // TODO: Keep all the following fields private.
     // One renderer-owned packed allocation backs both opaque and transparent mesh passes.
     nc_renderer_chunk_mesh_t* mesh;
@@ -78,6 +81,8 @@ nc_chunk_t* nc_chunk_init(
         const vkm_ivec3* coords,
         const uint16_t blocks[NC_BLOCKS_PER_CHUNK]);
 void nc_chunk_replace_blocks(nc_chunk_t* chunk, const uint16_t blocks[NC_BLOCKS_PER_CHUNK]);
+// Whether every block in the chunk is of the same type.
+bool nc_chunk_is_uniform(const nc_chunk_t* chunk);
 void nc_chunk_fini(nc_renderer_t* renderer, nc_chunk_t* chunk);
 nc_chunk_column_t* nc_chunk_column_init(const nc_chunk_t* chunk);
 void nc_chunk_column_fini(nc_chunk_column_t* column);

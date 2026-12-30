@@ -23,38 +23,6 @@ bool nc_block_offset_coords(const vkm_ivec3 coords, const vkm_bvec3 offset, vkm_
     return true;
 }
 
-bool nc_chunk_offset_block_index(
-    const vkm_ivec3* chunk_coords,
-    const uint16_t index,
-    const vkm_bvec3 offset,
-    vkm_ivec3* result_chunk_coords,
-    uint16_t* result_index
-) {
-    vkm_ivec3 local_coords;
-    NC_CHUNK_INDEX_TO_LOCAL_COORDS(index, local_coords);
-    local_coords.x += offset.x;
-    local_coords.y += offset.y;
-    local_coords.z += offset.z;
-
-    const int chunk_offset_x = nc_block_coord_to_chunk_coord(local_coords.x);
-    const int chunk_offset_y = nc_block_coord_to_chunk_coord(local_coords.y);
-    const int chunk_offset_z = nc_block_coord_to_chunk_coord(local_coords.z);
-    if (!nc_chunk_offset_coords(
-            chunk_coords,
-            chunk_offset_x,
-            chunk_offset_y,
-            chunk_offset_z,
-            result_chunk_coords)) {
-        return false;
-    }
-
-    local_coords.x = nc_block_coord_to_chunk_local_coord(local_coords.x, chunk_offset_x);
-    local_coords.y = nc_block_coord_to_chunk_local_coord(local_coords.y, chunk_offset_y);
-    local_coords.z = nc_block_coord_to_chunk_local_coord(local_coords.z, chunk_offset_z);
-    *result_index = (uint16_t)NC_CHUNK_COORDS_TO_INDEX(local_coords.x, local_coords.y, local_coords.z);
-    return true;
-}
-
 nc_chunk_t* nc_chunk_init(
     const vkm_ivec3* coords,
     const uint16_t blocks[NC_BLOCKS_PER_CHUNK]
@@ -73,13 +41,16 @@ void nc_chunk_replace_blocks(nc_chunk_t* chunk, const uint16_t blocks[NC_BLOCKS_
     }
 }
 
+bool nc_chunk_is_uniform(const nc_chunk_t* chunk) {
+    // Comparing the array against itself shifted by one block checks that every block equals the next.
+    return memcmp(chunk->blocks, chunk->blocks + 1, sizeof(chunk->blocks) - sizeof(*chunk->blocks)) == 0;
+}
+
 void nc_chunk_fini(nc_renderer_t* renderer, nc_chunk_t* chunk) {
     if (!chunk) {
         return;
     }
     nc_renderer_destroy_chunk_mesh(renderer, chunk->mesh);
-    free(chunk->queued_light_nodes[0]);
-    free(chunk->queued_light_nodes[1]);
     free(chunk);
 }
 
@@ -103,13 +74,17 @@ void nc_chunk_column_include_chunk(
     const nc_chunk_t* chunk,
     const nc_block_registry_t* block_registry
 ) {
+    const nc_block_t* blocks = nc_block_registry_get_blocks(block_registry);
+    // Most chunks are nothing but air, water, or stone. The light-transmitting ones can't raise any column.
+    if (nc_chunk_is_uniform(chunk) && !(blocks[chunk->blocks[0]].flags & NC_BLOCK_FLAG_BLOCKS_LIGHT)) {
+        return;
+    }
     for (int z = 0; z < NC_CHUNK_SIZE; z++) {
         for (int x = 0; x < NC_CHUNK_SIZE; x++) {
             const int column_index = NC_CHUNK_COLUMN_COORDS_TO_INDEX(x, z);
             for (int y = NC_CHUNK_SIZE - 1; y >= 0; y--) {
                 const uint16_t block = chunk->blocks[NC_CHUNK_COORDS_TO_INDEX(x, y, z)];
-                if (nc_block_registry_get(block_registry, (nc_block_type_t)block)->flags
-                        & NC_BLOCK_FLAG_BLOCKS_LIGHT) {
+                if (blocks[block].flags & NC_BLOCK_FLAG_BLOCKS_LIGHT) {
                     const int32_t world_y = nc_chunk_local_coord_to_block_coord(chunk->coords.y, y);
                     if (world_y > column->top_light_blocking_blocks[column_index]) {
                         column->top_light_blocking_blocks[column_index] = world_y;

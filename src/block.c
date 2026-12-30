@@ -151,6 +151,10 @@ const nc_block_t* nc_block_registry_get(const nc_block_registry_t* registry, con
     return &registry->blocks[type];
 }
 
+const nc_block_t* nc_block_registry_get_blocks(const nc_block_registry_t* registry) {
+    return registry->blocks;
+}
+
 const nc_block_model_t* nc_block_registry_get_model(
     const nc_block_registry_t* registry,
     const nc_block_type_t block_type

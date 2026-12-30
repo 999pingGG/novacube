@@ -39,6 +39,8 @@ typedef struct nc_block_registry_t nc_block_registry_t;
 
 nc_block_registry_t* nc_block_registry_init(void);
 const nc_block_t* nc_block_registry_get(const nc_block_registry_t* registry, nc_block_type_t type);
+// Every block indexed by type, for loops too hot to make a function call per block.
+const nc_block_t* nc_block_registry_get_blocks(const nc_block_registry_t* registry);
 const nc_block_model_t* nc_block_registry_get_model(
         const nc_block_registry_t* registry,
         nc_block_type_t block_type);

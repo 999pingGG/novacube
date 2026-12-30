@@ -94,25 +94,12 @@ typedef struct nc_block_model_t {
 
 typedef struct nc_block_registry_t nc_block_registry_t;
 
-// TODO: Optimization where you say whether the chunk contains any transparent or opaque voxels
-// so we can skip the building of the corresponding axis columns.
-typedef struct nc_mesher_workspace_t {
-    uint32_t opaque_axis_columns[3][NC_PADDED_CHUNK_SIZE][NC_PADDED_CHUNK_SIZE];
-    uint32_t transparent_axis_columns[3][NC_PADDED_CHUNK_SIZE][NC_PADDED_CHUNK_SIZE];
-} nc_mesher_workspace_t;
-
-void nc_mesher_compute_workspace(
+// Whether the newly loaded or replaced neighbor at this offset (-1, 0 or 1 along each axis) can change the mesh of the
+// chunk in the middle. The answer only holds for the current blocks and neighbors.
+bool nc_mesher_chunk_depends_on_neighbor(
         const nc_block_registry_t* block_registry,
         const uint16_t* chunk_and_neighbors[3][3][3],
-        nc_mesher_workspace_t* workspace);
-void nc_mesher_compute_chunk(
-        const nc_block_registry_t* block_registry,
-        const uint16_t* chunk_and_neighbors[3][3][3],
-        const uint8_t* light_levels_and_neighbors[3][3][3],
-        const nc_mesher_workspace_t* workspace,
-        nc_mesh_quad_vec* quads_result,
-        nc_mesh_face_data_vec* face_data_result,
-        bool transparent);
+        vkm_bvec3 neighbor_offset);
 bool nc_mesher_upload_chunk(
         const nc_block_registry_t* block_registry,
         nc_renderer_t* renderer,

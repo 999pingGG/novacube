@@ -44,4 +44,12 @@ static inline uint32_t nc__u32_trailing_ones(const uint32_t x) {
 #endif
 }
 
+static inline uint32_t nc__u32_count_ones(const uint32_t x) {
+#ifdef NC__X86_INTRINSICS
+    return (uint32_t)_mm_popcnt_u32(x);
+#else
+    return (uint32_t)__builtin_popcount(x);
+#endif
+}
+
 #endif
